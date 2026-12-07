@@ -551,11 +551,13 @@ mutable struct HotspotQ <: Question
     hint
     explanation
     correct_answer
+    alt
+    regions
 end
 
 """
     hotspotq(imagefile, xs, ys=(0,1); label="", hint="", explanation="",
-        correct_answer=nothing)
+        correct_answer=nothing, alt="Image for the question", regions=nothing)
 
 Question type to check if user clicks in a specified region of an image.
 
@@ -566,6 +568,10 @@ Question type to check if user clicks in a specified region of an image.
 * `ys`: iterable specifying `(ymin, ymax)`
 
 * `correct_answer`: A text snippet of JavaScript which can be specified to add more complicated logic to test if an answer is correct. It must use `x` and `y` for the coordinates of the click.
+
+* `alt`: alternative text describing the image for screen-reader users. Strongly encouraged: the default is generic.
+
+* `regions`: a collection of `name => (x, y)` pairs. These are shown as a group of radio buttons beside the image, so the question can be answered with a keyboard or a screen reader; choosing one grades the point `(x, y)` (same coordinates as `xs` and `ys`, with `y` measured from the bottom). When not given, a 2×2, 3×3 or 4×4 grid of regions ("Top left", ...) is used, the smallest one in which some region's center is a correct answer. Give `regions` when `correct_answer` is specified or the correct area is small.
 
 ## Examples
 
@@ -579,7 +585,17 @@ l = @layout [a b; c d]
 p = plot(p1, p2, p3, p4, layout=l)
 imgfile = tempname() * ".png"
 savefig(p, imgfile)
-hotspotq(imgfile, (0,1/2), (0, 1/2), label="What best matches the graph of ``f(x) = -x^4``?")
+hotspotq(imgfile, (0,1/2), (0, 1/2), label="What best matches the graph of ``f(x) = -x^4``?",
+         alt="Four graphs in a 2 by 2 grid")
+```
+
+With named regions for the keyboard alternative:
+
+```
+regions = ["Top left: x²" => (1/4, 3/4), "Top right: x³" => (3/4, 3/4),
+           "Bottom left: -x²" => (1/4, 1/4), "Bottom right: -x³" => (3/4, 1/4)]
+hotspotq(imgfile, (0,1/2), (0, 1/2); regions=regions,
+         label="What best matches the graph of ``f(x) = -x^4``?")
 ```
 
 !!! note
@@ -589,8 +605,40 @@ hotspotq(imgfile, (0,1/2), (0, 1/2), label="What best matches the graph of ``f(x
 """
 function hotspotq(imgfile, xs, ys=(0,1);
                   label = "", hint="", explanation="",
-                  correct_answer=nothing)
-    HotspotQ(imgfile, xs, ys, label, hint, explanation, correct_answer)
+                  correct_answer=nothing,
+                  alt="Image for the question",
+                  regions=nothing)
+    q = HotspotQ(imgfile, xs, ys, label, hint, explanation, correct_answer,
+                 alt, regions)
+    if isnothing(regions) && (!isnothing(correct_answer) || isnothing(_default_grid(xs, ys)))
+        @warn "hotspotq: pass `regions` so the question can be answered without a mouse"
+    end
+    q
+end
+
+# n×n grid of `name => (x, y)` pairs, centers of the cells, y from the bottom
+function _grid_regions(n)
+    rows = n == 2 ? ["Top", "Bottom"] : n == 3 ? ["Top", "Middle", "Bottom"] : nothing
+    cols = n == 2 ? ["left", "right"] : n == 3 ? ["left", "center", "right"] : nothing
+    [(isnothing(rows) ? "Row $i, column $j" : "$(rows[i]) $(cols[j])") =>
+        ((j - 1/2)/n, 1 - (i - 1/2)/n) for i ∈ 1:n for j ∈ 1:n]
+end
+
+# smallest grid with a cell center inside the correct rectangle
+function _default_grid(xs, ys)
+    x₀, x₁ = extrema(xs)
+    y₀, y₁ = extrema(ys)
+    for n ∈ 2:4
+        rs = _grid_regions(n)
+        any(x₀ <= p[1] <= x₁ && y₀ <= p[2] <= y₁ for (_, p) ∈ rs) && return rs
+    end
+    nothing
+end
+
+function _hotspot_regions(x::HotspotQ)
+    !isnothing(x.regions) && return collect(x.regions)
+    rs = isnothing(x.correct_answer) ? _default_grid(x.xs, x.ys) : nothing
+    isnothing(rs) ? _grid_regions(3) : rs
 end
 
 
@@ -614,6 +662,8 @@ end
 From a plotly graph of a function present a question about the `x-y` point on a graph shown on hover. (For figures with multiple graphs, the hover of the first one is taken. For parameterized plots, the hover may be computed in an unexpected manner.)
 
 By default, correct answers select a value on the graph with `x` in the range specified by `xs` and `y` in the range specified by `ys`.
+
+For keyboard and screen-reader users, an "Or enter an x value" input is shown below the graph; the point of the first trace nearest the entered `x` is graded as if it were clicked.
 
 * `xs`: specifies interval for selected point `[x₀,x₁]`, defaults to `(-Inf,Inf)`
 
