@@ -28,6 +28,18 @@ function _markdown_to_html(x)
     return x
 end
 
+# id of the element holding the question's label, used with aria-labelledby;
+# "" when there is no label
+_labelledby(x, ID) = isempty(x.label) ? "" : "qlabel_$ID"
+
+# button contents must be phrasing content: no <p> inside <button>
+function _button_html(x)
+    x = _markdown_to_html(x)
+    x = replace(x, r"<p>" => "", r"</p>\s*" => "<br/>")
+    x = replace(x, r"(<br/>\s*)+$" => "")
+    x
+end
+
 ## Show text/html
 function Base.show(io::IO, m::MIME"text/html", x::Question)
     # hashing would be more "github friendly" *but*, we might have questions
@@ -55,6 +67,7 @@ function prepare_question(x::Numericq, ID)
                            PLACEHOLDER = isnothing(x.placeholder) ? "Numeric answer" : x.placeholder,
                            UNITS=_markdown_to_html(x.units),
                            TYPE="number",
+                           LABELLEDBY = _labelledby(x, ID),
                            HINT = length(x.label) == 0 ? x.hint : "",
                            STEP = "any"
                            )
@@ -77,6 +90,7 @@ function prepare_question(x::Stringq, ID)
                            ID=ID,
                            PLACEHOLDER = isnothing(x.placeholder) ? "Text answer" : x.placeholder,
                            TYPE="text",
+                           LABELLEDBY = _labelledby(x, ID),
                            HINT = length(x.label) == 0 ? x.hint : ""
                            )
 
@@ -97,6 +111,7 @@ function prepare_question(x::Scriptq, ID)
                            ID=ID,
                            PLACEHOLDER = isnothing(x.placeholder) ? "Text answer" : x.placeholder,
                            TYPE="text",
+                           LABELLEDBY = _labelledby(x, ID),
                            HINT = length(x.label) == 0 ? x.hint : ""
                            )
 
@@ -133,9 +148,11 @@ function prepare_question(x::Radioq, ID)
                                      INCORRECT = "Incorrect",
                                      CORRECT = "Correct"
                                      )
+    GROUP_FALLBACK = "Choose one answer"
     FORM = Mustache.render(html_templates["Radioq"];
                            ID = ID,
                            ITEMS = items,
+                           GROUPNAME = _group_name(_labelledby(x, ID), GROUP_FALLBACK),
                            INLINE = x.inline ? " inline" : ""
                            )
 
@@ -147,7 +164,7 @@ function prepare_question(x::Buttonq, ID)
 
     n = length(x.choices)
     choices = _markdown_to_html.(x.choices)
-    buttons = [(i=i, TEXT=_markdown_to_html(x.choices[i]),
+    buttons = [(i=i, TEXT=_button_html(x.choices[i]),
                 ANSWER=x.answer[i], ID=ID) for i ∈ 1:n]
 
 
@@ -155,6 +172,7 @@ function prepare_question(x::Buttonq, ID)
     FORM = Mustache.render(html_templates["Buttonq"];
                            ID = ID,
                            BUTTONS = buttons,
+                           GROUPNAME = _group_name(_labelledby(x, ID), "Choose one answer"),
                            GREEN = x.colors.GREEN,
                            RED = x.colors.RED,
                            BLUE = x.colors.BLUE,
@@ -176,9 +194,11 @@ function prepare_question(x::Multiq, ID)
                                      INCORRECT = "Not yet",
                                      CORRECT = "Correct",
                              )
+    GROUP_FALLBACK = "Choose all that apply"
     FORM = Mustache.render(html_templates["Multiq"];
                            ID = ID,
                            ITEMS = items,
+                           GROUPNAME = _group_name(_labelledby(x, ID), GROUP_FALLBACK),
                            INLINE = x.inline ? " inline" : ""
                            )
     (FORM, GRADING_SCRIPT)
@@ -189,7 +209,7 @@ function prepare_question(x::MultiButtonq, ID)
 
     n = length(x.choices)
     choices = _markdown_to_html.(x.choices)
-    buttons = [(i=i, TEXT=_markdown_to_html(x.choices[i]), ID=ID) for i ∈ 1:n]
+    buttons = [(i=i, TEXT=_button_html(x.choices[i]), ID=ID) for i ∈ 1:n]
     BLUE = "#0033CC11"
 
     GRADING_SCRIPT = Mustache.render(html_templates["multi_button_grading_script"];
@@ -198,14 +218,15 @@ function prepare_question(x::MultiButtonq, ID)
                                      SELECTED_COLOR = BLUE,
                                      INCORRECT = "Something isn't correct",
                                      CORRECT = "Correct",
-                                     CORRECT_flag = "✓ ",
-                                     INCORRECT_flag ="⨉ "
+                                     CORRECT_flag = "<span aria-hidden='true'>✓ </span><span class='qq-visually-hidden'>Correct choice: </span>",
+                                     INCORRECT_flag = "<span aria-hidden='true'>⨉ </span><span class='qq-visually-hidden'>Not a correct choice: </span>"
 
                                      )
 
     FORM = Mustache.render(html_templates["MultiButtonq"];
                            ID = ID,
                            BUTTONS = buttons,
+                           GROUPNAME = _group_name(_labelledby(x, ID), "Choose all that apply"),
                            )
     (FORM, GRADING_SCRIPT)
 
@@ -225,7 +246,7 @@ function prepare_question(x::Matchq, ID)
     FORM = Mustache.render(html_templates["Matchq"];
                            ID = ID,
                            ITEMS = items,
-
+                           GROUPNAME = _group_name(_labelledby(x, ID), "Match each item"),
                            )
     (FORM, GRADING_SCRIPT)
 end
@@ -320,7 +341,10 @@ function prepare_question(x::HotspotQ, ID)
 
 
     IMG = base64encode(read(x.imgfile, String))
-    FORM = Mustache.render(html_templates["hotspot"]; ID=ID, IMG=IMG)
+    REGIONS = [(NO=i, NAME=first(r), X=last(r)[1], Y=last(r)[2])
+               for (i, r) ∈ enumerate(_hotspot_regions(x))]
+    FORM = Mustache.render(html_templates["hotspot"]; ID=ID, IMG=IMG,
+                           ALT = x.alt, REGIONS = REGIONS)
 
     (FORM, GRADING_SCRIPT)
 end
@@ -347,6 +371,7 @@ function prepare_question(x::PlotlyLightQ, ID)
 
     FORM = sprint(io -> show(io, MIME("text/html"), p, id=ID))
     FORM = "<script>window.PlotlyConfig = {MathJaxConfig: 'local'};</script>\n" * FORM
+    FORM = FORM * Mustache.render(html_templates["plotlylight_xinput"]; ID=ID)
 
     (FORM, GRADING_SCRIPT)
 end
